@@ -38,11 +38,13 @@ Needs Apple's Command Line Tools, not full Xcode.
 | `./build.sh` | Build into `dist/` |
 | `./test.sh` | Offline tests |
 | `./test.sh live` | Real downloads |
+| `./release.sh 1.2.0` | Test, build, sign and publish |
 
-**To release:** add a section to `CHANGELOG.md`, commit, then `git tag v1.2.0 && git push origin main v1.2.0`. GitHub
-builds, tests, signs and publishes it.
+**To release:** add a section to `CHANGELOG.md`, commit, then run `./release.sh 1.2.0`. Add `--dry-run` to try
+everything except publishing. It needs the [GitHub CLI](https://cli.github.com), signed in.
 
-Updates are signed with a private key held in the `SPARKLE_PRIVATE_KEY` repository secret. **If that key is lost,
-existing copies can't update.**
+Updates are signed with a private key in the login keychain of the Mac that releases (account `clip-bin`).
+**If that key is lost, existing copies can't update**, so keep a backup:
+`vendor/sparkle/bin/generate_keys --account clip-bin -x <file>`.
 
 Bundled programs are pinned in `scripts/versions.sh`; their licenses are in `Licenses/`.
