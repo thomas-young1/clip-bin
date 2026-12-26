@@ -31,19 +31,19 @@ If downloads stop working, try Clip Bin > Settings > Update. If that doesn't fix
 <details>
 <summary><b>Contributing</b></summary>
 
-Building needs Apple's Command Line Tools, not full Xcode.
+Building needs [just](https://just.systems/) and Apple's Command Line Tools, not full Xcode.
 
 ```sh
-./build.sh      # build into dist/
-./test.sh       # offline tests
-./test.sh live  # tests with real downloads
+just build      # build into dist/
+just test       # offline tests
+just test live  # tests with real downloads
 ```
 
 To release, add a section for the new version to `CHANGELOG.md`, commit, then run:
 
 ```sh
-./release.sh <version>            # test, build, sign and publish
-./release.sh <version> --dry-run  # everything except publishing
+just release <version>            # test, build, sign and publish
+just release <version> --dry-run  # everything except publishing
 ```
 
 Releasing needs the [GitHub CLI](https://cli.github.com/), signed in.
