@@ -118,8 +118,12 @@ final class Library: ObservableObject {
         case .bin(let u): folder = u; recursive = true
         case .project(let u): folder = u; recursive = false
         }
+        let cleanable = Leftovers.safeToClean ? (currentProject.map { [$0] } ?? [root] + bins) : []
         Task {
-            let found = await Task.detached { Files.scan(folder, recursive: recursive) }.value
+            let found = await Task.detached {
+                Leftovers.clean(cleanable)
+                return Files.scan(folder, recursive: recursive)
+            }.value
             guard mine == generation else { return }
             if clips != found { clips = found }
             selection.formIntersection(found.map(\.url))
@@ -159,9 +163,10 @@ final class Library: ObservableObject {
     private func saveProjects() { UserDefaults.standard.set(projects.map(\.path), forKey: "projects") }
 
     /// Copies are instant and take no extra space when both folders are on the same Mac disk.
-    func copy(_ urls: [URL], toProject project: URL) {
-        guard !urls.isEmpty else { return }
-        Task {
+    @discardableResult
+    func copy(_ urls: [URL], toProject project: URL) -> Task<Void, Never>? {
+        guard !urls.isEmpty else { return nil }
+        return Task {
             let result = await Task.detached { () -> ([URL], Int, String?) in
                 let fm = FileManager.default
                 var done: [URL] = [], skipped = 0
@@ -173,7 +178,9 @@ final class Library: ObservableObject {
                     if want.standardizedFileURL == u.standardizedFileURL { skipped += 1; continue }
                     if fm.fileExists(atPath: want.path), fm.contentsEqual(atPath: u.path, andPath: want.path) { skipped += 1; continue }
                     // Copy under a hidden name first so an interrupted copy never looks finished.
-                    let tmp = project.appending(path: ".clipbin-\(UUID().uuidString)")
+                    let hidden = Leftovers.begin()
+                    defer { Leftovers.end(hidden) }
+                    let tmp = project.appending(path: hidden)
                     do {
                         try fm.copyItem(at: u, to: tmp)
                         let dest = Files.unique(want)

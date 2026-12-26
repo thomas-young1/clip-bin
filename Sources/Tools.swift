@@ -14,23 +14,39 @@ enum Tools {
     }
     static func path(_ name: String) -> URL { dir.appending(path: name) }
 
-    static func install() throws {
+    /// Copies the bundled tools into place after a first launch or an app update.
+    static func install() async throws {
         guard ProcessInfo.processInfo.environment["CLIPBIN_TOOLS"] == nil,
               let bundled = Bundle.main.resourceURL?.appending(path: "tools") else { return }
-        let fm = FileManager.default
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        try await install(from: bundled, to: dir, build: build,
+                          ytdlp: Bundle.main.object(forInfoDictionaryKey: "ClipBinYTDLPVersion") as? String ?? "",
+                          installed: version)
+    }
+
+    static func install(from bundled: URL, to dir: URL, build: String, ytdlp: String,
+                        installed: () async -> String) async throws {
+        let fm = FileManager.default
         let marker = dir.appending(path: ".build")
         let current = try? String(contentsOf: marker, encoding: .utf8)
-        if current == build, names.allSatisfy({ fm.isExecutableFile(atPath: path($0).path) }) { return }
+        func exists(_ name: String) -> Bool { fm.isExecutableFile(atPath: dir.appending(path: name).path) }
+        if current == build, names.allSatisfy(exists) { return }
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         for name in names {
-            let dest = path(name)
-            try? fm.removeItem(at: dest)
-            try fm.copyItem(at: bundled.appending(path: name), to: dest)
-            removexattr(dest.path, "com.apple.quarantine", 0)
+            // yt-dlp updates itself between app releases, so the installed one is often newer than ours.
+            if name == "yt-dlp", exists(name), !isOlder(await installed(), than: ytdlp) { continue }
+            let dest = dir.appending(path: name), tmp = dir.appending(path: ".new-" + name)
+            try? fm.removeItem(at: tmp)
+            try fm.copyItem(at: bundled.appending(path: name), to: tmp)
+            removexattr(tmp.path, "com.apple.quarantine", 0)
+            guard rename(tmp.path, dest.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         }
         try build.write(to: marker, atomically: true, encoding: .utf8)
+        Log.write("Installed tools for build \(build)")
     }
+
+    /// An empty version means the installed copy doesn't run, which counts as older.
+    static func isOlder(_ a: String, than b: String) -> Bool { a.compare(b, options: .numeric) == .orderedAscending }
 
     static func version() async -> String {
         let r = await Job().run("yt-dlp", ["--version"])
@@ -40,6 +56,7 @@ enum Tools {
     /// Sites change constantly; an out-of-date yt-dlp is the usual reason downloads break.
     static func update() async -> Bool {
         let r = await Job().run("yt-dlp", ["--ignore-config", "-U"])
+        Log.write("yt-dlp update (\(r.status)): \(r.output) \(r.errors)")
         return r.status == 0
     }
 }
@@ -85,6 +102,8 @@ final class Job: @unchecked Sendable {
         process.standardOutput = out
         process.standardError = err
         var env = ProcessInfo.processInfo.environment
+        // Only macOS's own programs, so it behaves the same whatever else is installed on this Mac.
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         env["LANG"] = "en_US.UTF-8"
         env["PYTHONUTF8"] = "1"
         process.environment = env
@@ -122,7 +141,7 @@ final class Job: @unchecked Sendable {
 }
 
 struct MediaInfo: Codable, Sendable {
-    var video: String?, audio: String?, videoTag: String?
+    var video: String?, audio: String?, pixels: String?
     var width = 0, height = 0
     var duration = 0.0
     var fps = 30.0
@@ -139,7 +158,7 @@ struct MediaInfo: Codable, Sendable {
             let cover = (s["disposition"] as? [String: Any])?["attached_pic"] as? Int == 1
             if s["codec_type"] as? String == "video", info.video == nil, !cover {
                 info.video = codec
-                info.videoTag = s["codec_tag_string"] as? String
+                info.pixels = s["pix_fmt"] as? String
                 info.width = s["width"] as? Int ?? 0
                 info.height = s["height"] as? Int ?? 0
                 let rate = (s["avg_frame_rate"] as? String ?? "").split(separator: "/").compactMap { Double($0) }

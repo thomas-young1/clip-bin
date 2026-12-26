@@ -5,41 +5,13 @@ enum Quality: String, CaseIterable, Identifiable {
     case hd = "1080p", uhd = "4K", audio = "Audio only"
     var id: String { rawValue }
 
-    /// H.264 + AAC is preferred at the chosen size because Resolve plays it without converting.
+    /// H.264 + AAC is preferred at the chosen size because it needs no converting.
     var arguments: [String] {
         switch self {
         case .hd:  ["-f", "bv*+ba/b", "-S", "res:1080,vcodec:h264,hdr:sdr,channels:2,acodec:aac", "--merge-output-format", "mp4/mkv"]
         case .uhd: ["-f", "bv*+ba/b", "-S", "res:2160,hdr:sdr,vcodec:h264,channels:2,acodec:aac", "--merge-output-format", "mp4/mkv"]
         case .audio: ["-f", "ba/b", "-S", "channels:2", "-x", "--audio-format", "wav"]
         }
-    }
-}
-
-enum ConvertMode: String, CaseIterable, Identifiable {
-    case needed, always, never
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .needed: "Only when Resolve needs it"
-        case .always: "Always"
-        case .never: "Never"
-        }
-    }
-}
-
-enum ConvertFormat: String, CaseIterable, Identifiable {
-    case h264, hevc, prores
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .h264: "H.264 (works everywhere)"
-        case .hevc: "HEVC (smallest)"
-        case .prores: "ProRes 422 LT (smoothest, very large)"
-        }
-    }
-    /// Approximate output size, in bits per pixel per frame.
-    var bitsPerPixel: Double {
-        switch self { case .h264: 0.25; case .hevc: 0.2; case .prores: 1.65 }
     }
 }
 
@@ -78,15 +50,39 @@ final class Downloader: ObservableObject {
     @Published var items: [DownloadItem] = []
     @Published var checking = false
     @Published var updating = false
-    var onFinish: ((URL, DownloadItem) -> Void)?
+    var onFinish: ((URL, DownloadItem) async -> Void)?
+    private var finishing = 0
     private let limit = 2
+    private var idleActions: [() -> Void] = []
 
-    static var convertMode: ConvertMode {
-        ConvertMode(rawValue: UserDefaults.standard.string(forKey: "convert") ?? "") ?? .needed
+    /// Downloads are running, waiting, or being looked up.
+    var isBusy: Bool { checking || finishing > 0 || items.contains { $0.isActive || $0.phase == .queued } }
+    var isIdle: Bool { !isBusy && !updating }
+
+    func whenIdle(_ action: @escaping () -> Void) {
+        idleActions.append(action)
+        runIdleActions()
     }
-    static var convertFormat: ConvertFormat {
-        ConvertFormat(rawValue: UserDefaults.standard.string(forKey: "convertFormat") ?? "") ?? .h264
+    private func runIdleActions() {
+        guard isIdle, !idleActions.isEmpty else { return }
+        let actions = idleActions
+        idleActions = []
+        actions.forEach { $0() }
     }
+
+    /// Puts the tools in place. Downloads wait for it.
+    func prepare() async throws {
+        guard !updating, !isBusy else { return }
+        updating = true
+        defer { updating = false; pump() }
+        try await Tools.install()
+    }
+
+    /// yt-dlp can't be used while it's being replaced.
+    func waitUntilReady() async {
+        while updating { try? await Task.sleep(for: .milliseconds(200)) }
+    }
+
     nonisolated static func baseArguments() -> [String] {
         var a = ["--ignore-config", "--no-colors", "--encoding", "utf-8",
                  "--ffmpeg-location", Tools.dir.path,
@@ -120,7 +116,10 @@ final class Downloader: ObservableObject {
         let single = [PlaylistEntry(link: link, index: nil, title: link)]
         if isSingleVideo(link) { return single }
         let r = await Job().run("yt-dlp", baseArguments() + ["--flat-playlist", "--no-playlist", "-J", "--", link])
-        guard r.status == 0 else { throw Failure.message(explain(r.errors)) }
+        guard r.status == 0 else {
+            Log.write("Lookup failed (\(r.status)) \(link): \(r.errors.suffix(4000))")
+            throw Failure.message(explain(r.errors))
+        }
         guard let json = try? JSONSerialization.jsonObject(with: Data(r.output.utf8)) as? [String: Any] else { return single }
         guard let list = json["entries"] as? [[String: Any]] else {
             return [PlaylistEntry(link: link, index: nil, title: json["title"] as? String ?? link)]
@@ -159,7 +158,7 @@ final class Downloader: ObservableObject {
 
     /// Runs only while nothing is downloading, since it replaces the yt-dlp file.
     func update() async -> Bool {
-        guard !updating, !items.contains(where: \.isActive) else { return false }
+        guard !updating, !checking, !items.contains(where: \.isActive) else { return false }
         updating = true
         let ok = await Tools.update()
         updating = false
@@ -169,17 +168,23 @@ final class Downloader: ObservableObject {
 
     private func pump() {
         guard !updating else { return }
+        defer { runIdleActions() }
         while items.filter(\.isActive).count < limit, let next = items.first(where: { $0.phase == .queued }) {
             next.phase = .preparing
             Task {
                 do {
                     let url = try await fetch(next)
                     next.phase = .done
-                    onFinish?(url, next)
+                    finishing += 1
+                    pump()
+                    await onFinish?(url, next)
+                    finishing -= 1
                 } catch Failure.message(let m) {
                     next.phase = .failed(m)
+                    if !next.cancelled { Log.write("Failed \(next.link): \(m)") }
                 } catch {
                     next.phase = .failed(error.localizedDescription)
+                    Log.write("Failed \(next.link): \(error)")
                 }
                 pump()
             }
@@ -189,7 +194,9 @@ final class Downloader: ObservableObject {
     func fetch(_ item: DownloadItem) async throws -> URL {
         let fm = FileManager.default
         // Work in a hidden folder on the same disk so half-finished files never show in the library.
-        let work = item.folder.appending(path: ".clipbin-\(item.id.uuidString)", directoryHint: .isDirectory)
+        let hidden = Leftovers.begin()
+        defer { Leftovers.end(hidden) }
+        let work = item.folder.appending(path: hidden, directoryHint: .isDirectory)
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: work) }
 
@@ -237,7 +244,10 @@ final class Downloader: ObservableObject {
             try? await Task.sleep(for: .seconds(2))
             if item.cancelled { throw Failure.message("Cancelled") }
         }
-        guard r.status == 0, let path = box.file else { throw Failure.message(Self.explain(r.errors)) }
+        guard r.status == 0, let path = box.file else {
+            Log.write("yt-dlp failed (\(r.status)) \(item.quality.rawValue) \(item.link): \(r.errors.suffix(4000))")
+            throw Failure.message(Self.explain(r.errors))
+        }
 
         let ready = try await makeEditable(URL(filePath: path), item: item)
         if item.cancelled { throw Failure.message("Cancelled") }
@@ -245,74 +255,61 @@ final class Downloader: ObservableObject {
         try fm.moveItem(at: ready, to: dest)
         let page = box.page ?? ""
         Files.setSource(page.hasPrefix("http") ? page : item.link, on: dest)
+        Log.write("Downloaded \(item.quality.rawValue) \(item.link)")
         return dest
     }
 
-    /// Resolve wants H.264, HEVC or ProRes in an MP4 or MOV.
+    /// Every video ends up as H.264 and AAC in an MP4, which plays and edits everywhere.
     func makeEditable(_ file: URL, item: DownloadItem) async throws -> URL {
-        let mode = Self.convertMode
-        guard item.quality != .audio, mode != .never else { return file }
+        guard item.quality != .audio else { return file }
         guard let info = await MediaInfo.probe(file) else { throw Failure.message("The downloaded file couldn't be read.") }
         guard let video = info.video else { return file }
 
-        let videoOK = ["h264", "hevc", "prores"].contains(video)
-        let audio = info.audio ?? "none"
-        let audioOK = ["none", "aac", "mp3", "alac"].contains(audio) || audio.hasPrefix("pcm")
-        let boxOK = ["mp4", "mov", "m4v"].contains(file.pathExtension.lowercased()) && info.videoTag != "hev1"
-        if mode == .needed, videoOK, audioOK, boxOK { return file }
+        let videoOK = video == "h264" && ["yuv420p", "yuvj420p"].contains(info.pixels ?? "yuv420p")
+        let audioOK = info.audio == nil || info.audio == "aac"
+        if videoOK, audioOK, ["mp4", "m4v"].contains(file.pathExtension.lowercased()) { return file }
 
         item.phase = .converting
         item.progress = 0
-        let stem = file.deletingPathExtension().lastPathComponent
         let outDir = file.deletingLastPathComponent().appending(path: "out", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-        var out = outDir.appending(path: stem + ".mov")
-        var sound = ["-c:a", "pcm_s16le"]
+        let out = outDir.appending(path: file.deletingPathExtension().lastPathComponent + ".mp4")
 
-        var attempts: [[String]]
-        if mode == .needed && videoOK {
-            attempts = [["-c:v", "copy"] + (video == "hevc" ? ["-tag:v", "hvc1"] : [])]
-        } else {
-            let format = Self.convertFormat
-            let rate = Double(info.width * info.height) * info.fps * format.bitsPerPixel
+        // Copying is instant and loses nothing, so only re-encode the parts that need it.
+        let sound = audioOK ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "320k"]
+        var attempts: [[String]] = videoOK ? [["-c:v", "copy"]] : []
+        if !videoOK {
+            let rate = max(Double(info.width * info.height) * info.fps * 0.25, 1_000_000)
             let need = Int64(rate * info.duration / 8)
             let free = (try? outDir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
                 .volumeAvailableCapacityForImportantUsage ?? .max
             if free > 0, need + 5_000_000_000 > free {
                 let size = ByteCountFormatter.string(fromByteCount: need, countStyle: .file)
-                throw Failure.message("Not enough disk space: this would be about \(size). Try 1080p, or a smaller format in Settings.")
+                throw Failure.message("Not enough disk space: this would be about \(size). Try 1080p.")
             }
-            switch format {
-            case .h264:
-                out = outDir.appending(path: stem + ".mp4")
-                sound = ["-c:a", "aac", "-b:a", "320k"]
-                attempts = [["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", String(Int(rate)), "-pix_fmt", "yuv420p"],
-                            ["-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p"]]
-            case .prores:
-                attempts = [["-c:v", "prores_videotoolbox", "-profile:v", "lt"],
-                            ["-c:v", "prores_ks", "-profile:v", "lt", "-vendor", "apl0", "-pix_fmt", "yuv422p10le"]]
-            case .hevc:
-                attempts = [["-c:v", "hevc_videotoolbox", "-b:v", String(Int(rate)), "-tag:v", "hvc1"]]
-            }
+            // H.264 needs even dimensions. The Mac's own encoder is fast; x264 is the fallback.
+            let even = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p"]
+            attempts = [["-c:v", "h264_videotoolbox", "-profile:v", "high", "-b:v", String(Int(rate))] + even,
+                        ["-c:v", "libx264", "-preset", "fast", "-crf", "16"] + even]
         }
         var last = ""
-        while !attempts.isEmpty {
-            let codec = attempts.removeFirst()
+        for codec in attempts {
             let job = Job()
             item.job = job
             let duration = info.duration
             let r = await job.run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostats", "-y", "-i", file.path,
                                              "-map", "0:v:0", "-map", "0:a:0?"] + codec +
-                                            sound + ["-progress", "pipe:1", out.path]) { line in
+                                            sound + ["-movflags", "+faststart", "-progress", "pipe:1", out.path]) { line in
                 guard duration > 0, line.hasPrefix("out_time_us="), let us = Double(line.dropFirst(12)) else { return }
                 Task { @MainActor in item.progress = min(us / 1_000_000 / duration, 1) }
             }
             if item.cancelled { throw Failure.message("Cancelled") }
             if r.status == 0 { return out }
             last = r.errors
+            Log.write("Convert failed (\(codec[1]), \(video) \(info.pixels ?? "?") \(info.width)x\(info.height)): \(r.errors)")
         }
         if last.contains("No space left") { throw Failure.message("This disk is full.") }
-        throw Failure.message("Couldn't convert this clip for Resolve.")
+        throw Failure.message("Couldn't convert this clip.")
     }
 
     nonisolated static func explain(_ errors: String) -> String {

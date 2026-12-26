@@ -1,0 +1,25 @@
+name: Release
+# Push a tag like v1.2.0 to publish. The notes come from CHANGELOG.md.
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+concurrency: release
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/fetch-tools.sh
+      - name: Test and build
+        run: |
+          ./build.sh "${GITHUB_REF_NAME#v}" > build.log 2>&1 & B=$!
+          ./test.sh || T=1
+          wait $B || T=1
+          cat build.log
+          exit ${T:-0}
+      - name: Publish
+        run: scripts/publish.sh "${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}

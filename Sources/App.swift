@@ -8,20 +8,63 @@ struct ClipBinApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var delegate
     @StateObject private var library = Library()
     @StateObject private var downloader = Downloader()
+    @StateObject private var updater = Updater()
+
+    init() {
+        Migration.run()
+        Log.write("Clip Bin \(Log.App.version) started")
+    }
 
     var body: some Scene {
         Window("Clip Bin", id: "main") {
             ContentView(library: library, downloader: downloader)
                 .frame(minWidth: 760, minHeight: 480)
+                .onAppear {
+                    delegate.downloader = downloader
+                    updater.onWaiting = { library.notice = .init(text: "The update will install when your downloads finish", reveal: []) }
+                    updater.start(downloader)
+                }
+        }
+        .commands {
+            CommandGroup(after: .appInfo) {
+                if updater.available { Button("Check for Updates…") { updater.check() } }
+            }
+            CommandGroup(replacing: .help) {
+                Button("Copy Diagnostics") { copyDiagnostics() }
+                Button("Show Log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Log.file]) }
+            }
         }
         .defaultSize(width: 1080, height: 720)
         Settings { SettingsView(library: library, downloader: downloader) }
     }
 }
 
+@MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
+    weak var downloader: Downloader?
+    private var busy: Bool { downloader?.isBusy == true }
+
+    /// Closing the window mid-download leaves it running; click the Dock icon to get back.
+    func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { !busy }
+
+    func applicationShouldTerminate(_ s: NSApplication) -> NSApplication.TerminateReply {
+        guard busy else { return .terminateNow }
+        let a = NSAlert()
+        a.messageText = "Downloads are still running"
+        a.informativeText = "If you quit now, unfinished downloads are cancelled."
+        a.addButton(withTitle: "Keep Downloading")
+        a.addButton(withTitle: "Quit Anyway")
+        return a.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
     func applicationWillTerminate(_ n: Notification) { Job.cancelAll() }
+}
+
+@MainActor func copyDiagnostics() {
+    Task {
+        let text = await Log.diagnostics()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
 }
 
 struct ContentView: View {
@@ -84,10 +127,10 @@ struct ContentView: View {
         .task {
             downloader.onFinish = { url, item in
                 library.refresh()
-                if let p = item.project { library.copy([url], toProject: p) }
+                if let p = item.project { await library.copy([url], toProject: p)?.value }
             }
-            do { try await Task.detached { try Tools.install() }.value }
-            catch { library.problem = "Clip Bin couldn't set itself up: \(error.localizedDescription)" }
+            do { try await downloader.prepare() }
+            catch { Log.write("Setup failed: \(error)"); library.problem = "Clip Bin couldn't set itself up: \(error.localizedDescription)" }
             linkFocused = true
             let last = UserDefaults.standard.double(forKey: "lastUpdate")
             if Date.now.timeIntervalSince1970 - last > 86_400, await downloader.update() {
@@ -181,7 +224,7 @@ struct ContentView: View {
                     description: Text("Drag clips onto “\(p.lastPathComponent)” in the sidebar to copy them here."))
             } else {
                 ContentUnavailableView("No clips yet", systemImage: "film",
-                    description: Text("Paste a link above. Finished clips appear here, ready to drag into Resolve."))
+                    description: Text("Paste a link above. Finished clips appear here, ready to drag into your editor."))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -214,6 +257,7 @@ struct ContentView: View {
         downloader.checking = true
         link = ""
         Task {
+            await downloader.waitUntilReady()
             var found: [PlaylistEntry] = [], failed: [String] = []
             for l in links {
                 do {
@@ -290,7 +334,7 @@ struct DownloadRow: View {
         case .queued: "Waiting"
         case .preparing: "Getting video…"
         case .downloading: "Downloading \(Int(item.progress * 100))%"
-        case .converting: "Preparing for Resolve \(Int(item.progress * 100))%"
+        case .converting: "Converting \(Int(item.progress * 100))%"
         case .done: "Done"
         case .failed(let m): m
         }
@@ -300,11 +344,10 @@ struct DownloadRow: View {
 struct SettingsView: View {
     @ObservedObject var library: Library
     @ObservedObject var downloader: Downloader
-    @AppStorage("convert") private var convert = ConvertMode.needed
-    @AppStorage("convertFormat") private var format = ConvertFormat.h264
     @AppStorage("browser") private var browser = ""
     @ViewState private var version = ""
     @ViewState private var updateFailed = false
+    @ViewState private var copied = false
 
     var body: some View {
         Form {
@@ -320,11 +363,6 @@ struct SettingsView: View {
                     }
                 }
             } footer: { Text("Existing clips stay in the old folder.").foregroundStyle(.secondary) }
-            Section {
-                Picker("Convert for editing", selection: $convert) { ForEach(ConvertMode.allCases) { Text($0.label).tag($0) } }
-                Picker("Convert to", selection: $format) { ForEach(ConvertFormat.allCases) { Text($0.label).tag($0) } }
-                    .disabled(convert == .never)
-            } footer: { Text("Most 4K web video needs converting; 1080p from YouTube usually doesn’t. At 4K and 24 fps, a minute is about 375 MB in H.264, 300 MB in HEVC or 2.5 GB in ProRes.").foregroundStyle(.secondary) }
             Section {
                 Picker("Use sign-in from", selection: $browser) {
                     Text("None").tag("")
@@ -345,6 +383,14 @@ struct SettingsView: View {
                     }
                 }
             } footer: { Text("Updates itself daily. If downloads stop working, try this first.").foregroundStyle(.secondary) }
+            Section {
+                LabeledContent("Clip Bin") {
+                    HStack {
+                        Text(Log.App.version).foregroundStyle(.secondary)
+                        Button(copied ? "Copied" : "Copy Diagnostics") { copyDiagnostics(); copied = true }
+                    }
+                }
+            } footer: { Text("If something breaks, copy this and send it over. It includes the links you recently downloaded.").foregroundStyle(.secondary) }
         }
         .formStyle(.grouped)
         .frame(width: 520)
