@@ -1,14 +1,14 @@
 #!/bin/bash
 # Publishes a new version to GitHub Releases from this Mac.
-#   ./release.sh 1.2.0             test, build, sign, publish
-#   ./release.sh 1.2.0 --dry-run   everything except publishing
+#   ./release.sh 0.2.0             test, build, sign, publish
+#   ./release.sh 0.2.0 --dry-run   everything except publishing
 # The notes come from the version's section in CHANGELOG.md. The signing key is in this Mac's keychain.
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO=thomas-young1/clip-bin; ACCOUNT=clip-bin; U=dist/updates
 V="${1:-}"; DRY="${2:-}"
 die() { echo "✗ $*" >&2; exit 1; }
-[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ( -z "$DRY" || "$DRY" = --dry-run ) ]] || die "Usage: ./release.sh 1.2.0 [--dry-run]"
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ( -z "$DRY" || "$DRY" = --dry-run ) ]] || die "Usage: ./release.sh 0.2.0 [--dry-run]"
 
 # Check everything that could stop a release before doing any slow work.
 NOTES=$(awk -v v="$V" '/^## /{on=($2==v); next} on' CHANGELOG.md)

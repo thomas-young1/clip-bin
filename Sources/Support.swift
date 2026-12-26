@@ -49,7 +49,7 @@ enum Log {
     }
 }
 
-/// Version 1.0 stored its settings under a placeholder app ID. Bring them across once.
+/// The original app, before 0.1.0, stored its settings under a placeholder app ID. Bring them across once.
 enum Migration {
     static let oldID = "local.clipbin"
     static let keys = ["libraryPath", "projects", "quality", "browser", "lastUpdate"]

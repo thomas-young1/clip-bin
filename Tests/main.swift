@@ -115,7 +115,7 @@ func leftovers() {
 }
 
 func migration() {
-    print("Settings from 1.0")
+    print("Settings from the original app")
     let name = "clipbin.test.\(UUID().uuidString)", d = UserDefaults(suiteName: name)!
     defer { d.removePersistentDomain(forName: name) }
     Migration.run(into: d, from: ["projects": ["/a"], "libraryPath": "/b", "convertFormat": "prores"])

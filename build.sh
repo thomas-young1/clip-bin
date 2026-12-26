@@ -1,12 +1,12 @@
 #!/bin/bash
 # Builds "Clip Bin.app" and a zip into dist/. Needs only Apple's Command Line Tools.
 #   ./build.sh          local build (version 0.0.0, never updates itself)
-#   ./build.sh 1.2.0    release build
+#   ./build.sh 0.2.0    release build
 set -euo pipefail
 cd "$(dirname "$0")"
 . scripts/versions.sh
 VERSION="${1:-0.0.0}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must look like 1.2.0" >&2; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must look like 0.2.0" >&2; exit 1; }
 BUILD="$VERSION"; [ "$VERSION" = 0.0.0 ] && BUILD="0.0.$(date +%s)"
 scripts/fetch-tools.sh
 APP="dist/Clip Bin.app"; C="$APP/Contents"; ICON=dist/icon.iconset

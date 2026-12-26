@@ -38,9 +38,9 @@ Needs Apple's Command Line Tools, not full Xcode.
 | `./build.sh` | Build into `dist/` |
 | `./test.sh` | Offline tests |
 | `./test.sh live` | Real downloads |
-| `./release.sh 1.2.0` | Test, build, sign and publish |
+| `./release.sh 0.2.0` | Test, build, sign and publish |
 
-**To release:** add a section to `CHANGELOG.md`, commit, then run `./release.sh 1.2.0`. Add `--dry-run` to try
+**To release:** add a section to `CHANGELOG.md`, commit, then run `./release.sh 0.2.0`. Add `--dry-run` to try
 everything except publishing. It needs the [GitHub CLI](https://cli.github.com), signed in.
 
 Updates are signed with a private key in the login keychain of the Mac that releases (account `clip-bin`).

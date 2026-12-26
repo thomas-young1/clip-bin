@@ -2,7 +2,7 @@
 
 Each version's notes are shown in the app's update window.
 
-## 1.1.0
+## 0.1.0
 
 - Clip Bin now updates itself. You'll see a window when there's a new version.
 - Every video is now a standard H.264 MP4, and the conversion settings are gone.
