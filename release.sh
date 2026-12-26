@@ -26,7 +26,7 @@ if [ -z "$DRY" ]; then
 fi
 COMMIT=$(git rev-parse HEAD)
 
-echo "Testing and building $V…"
+echo "Testing and building ${V}…"
 scripts/fetch-tools.sh
 LOGS=$(mktemp -d); trap 'rm -rf "$LOGS"' EXIT
 ./build.sh "$V" >"$LOGS/build" 2>&1 & B=$!
